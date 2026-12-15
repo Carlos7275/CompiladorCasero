@@ -3538,6 +3538,30 @@ void generate_asm(FILE *f)
                 break;
 
             EntradaSimbolo *entry = buscar_simbolo(ambito_actual, q->arg1);
+            int string_pointer_is_returned = 0;
+            for (int previous = 0; previous < i; ++previous)
+            {
+                const Quadruple *producer = &ir_code[previous];
+                if (producer->op != IR_NATIVE_CALL || !producer->result ||
+                    !producer->arg1 || strcmp(asm_symbol(producer->result), asm_symbol(q->arg1)) != 0)
+                    continue;
+
+                const char *native = asm_symbol(producer->arg1);
+                string_pointer_is_returned =
+                    strcmp(native, "UltimoError") == 0 ||
+                    strcmp(native, "ObtenerMensaje") == 0 ||
+                    strcmp(native, "LeerLinea") == 0 ||
+                    strcmp(native, "LeerTodoArchivo") == 0 ||
+                    strcmp(native, "SocketRecibir") == 0 ||
+                    strcmp(native, "SocketRecibirLinea") == 0 ||
+                    strcmp(native, "SocketRecibirUDP") == 0 ||
+                    strcmp(native, "SocketDireccionRemota") == 0 ||
+                    strcmp(native, "Http") == 0 ||
+                    strcmp(native, "HttpTLS") == 0 ||
+                    strcmp(native, "HttpCuerpo") == 0 ||
+                    strcmp(native, "HttpCabeceras") == 0;
+                break;
+            }
 
 #if defined(_WIN32)
             if (is_string_literal(asm_symbol(q->arg1)))
@@ -3548,6 +3572,15 @@ void generate_asm(FILE *f)
                         "    xor eax, eax\n"
                         "    call %s\n",
                         i, printf_sym);
+            }
+            else if (string_pointer_is_returned)
+            {
+                fprintf(f,
+                        "    lea rcx, [rel fmt_str]\n"
+                        "    mov rdx, [rel %s]\n"
+                        "    xor eax, eax\n"
+                        "    call %s\n",
+                        asm_symbol(q->arg1), printf_sym);
             }
             else if (is_number(asm_symbol(q->arg1)))
             {
@@ -3618,6 +3651,15 @@ void generate_asm(FILE *f)
                         "    xor eax, eax\n"
                         "    call %s\n",
                         i, printf_sym);
+            }
+            else if (string_pointer_is_returned)
+            {
+                fprintf(f,
+                        "    lea rdi, [rel fmt_str]\n"
+                        "    mov rsi, [rel %s]\n"
+                        "    xor eax, eax\n"
+                        "    call %s\n",
+                        asm_symbol(q->arg1), printf_sym);
             }
             else if (is_number(asm_symbol(q->arg1)))
             {
