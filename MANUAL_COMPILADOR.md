@@ -358,7 +358,8 @@ un breakpoint y `q` para salir.
 
 Las excepciones del lenguaje se expresan con `Intentar`, `Capturar` y `Lanzar`.
 Una excepción no capturada termina el programa con error y el runtime imprime
-el mensaje y la traza de llamadas disponible en la plataforma.
+el mensaje y la traza disponible: macOS/Linux intentan mostrar símbolos; en
+Windows se muestran direcciones de retorno.
 
 ## 14. Cómo leer el código C
 
@@ -382,13 +383,18 @@ Un recorrido útil para aprender es seguir `main()` hacia `parse_source_file()`,
 ## 15. Límites que conviene conocer
 
 - El backend es x86-64, no ARM64 nativo.
-- `Cadena` usa buffers de tamaño fijo de 256 bytes en el backend; no es una
-  cadena dinámica. Conviene mantener el contenido por debajo de 255 bytes.
-- Los accesos a arrays no generan actualmente una comprobación de límites en
-  tiempo de ejecución.
+- `Cadena` usa buffers de tamaño fijo de 256 bytes, incluido el terminador
+  nulo. No es una cadena dinámica. Algunas rutas de copia aún no limitan la
+  longitud, por lo que contenidos mayores de 255 bytes pueden corromper memoria.
+- Los accesos a arrays no generan actualmente comprobaciones de rango; un
+  índice fuera de los límites puede acceder a memoria ajena al array.
 - El compilador no es un sandbox. Por defecto ejecuta el programa generado,
-  cuyas operaciones de archivos y red usan los permisos del usuario. Usa
-  `-no-run` al compilar código que todavía no quieres ejecutar.
+  cuyas operaciones de archivos y red usan los permisos del usuario. `-no-run`
+  evita esa ejecución automática, pero no aísla los procesos del ensamblador o
+  linker.
+- Se carga automáticamente el `.env` junto al fuente y sus variables se
+  heredan por las herramientas invocadas durante el build. No compiles
+  directorios no confiables sin aislamiento, aunque uses `-no-run`.
 - La suite local valida el host disponible; soporte declarado para otro sistema
   debe confirmarse construyendo y ejecutando la suite en ese sistema.
 
