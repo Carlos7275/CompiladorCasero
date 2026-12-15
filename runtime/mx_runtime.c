@@ -5,6 +5,16 @@
 #include <errno.h>
 #include <limits.h>
 
+#if defined(_MSC_VER)
+#include <intrin.h>
+#pragma intrinsic(_ReturnAddress)
+#define MX_CALLER_ADDRESS() _ReturnAddress()
+#define MX_FRAME_ADDRESS() NULL
+#else
+#define MX_CALLER_ADDRESS() __builtin_return_address(0)
+#define MX_FRAME_ADDRESS() __builtin_frame_address(0)
+#endif
+
 #ifndef MX_OPENSSL_ENABLED
 #define MX_OPENSSL_ENABLED 0
 #endif
@@ -17,12 +27,14 @@
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <windows.h>
 #pragma comment(lib, "ws2_32.lib")
 typedef SOCKET mx_socket_t;
 typedef int mx_socklen_t;
 #define MX_INVALID_SOCKET INVALID_SOCKET
 #define mx_close closesocket
 #else
+#include <execinfo.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -44,6 +56,9 @@ static int debugger_step_mode = 1;
 static long debugger_breakpoints[256];
 static size_t debugger_breakpoint_count;
 static char mensaje_excepcion_mx[1024];
+#define MX_EXCEPTION_TRACE_DEPTH 32
+static void *traza_excepcion_mx[MX_EXCEPTION_TRACE_DEPTH];
+static size_t traza_excepcion_mx_count;
 
 #define MX_MAX_SOCKETS 128
 #define MX_SOCKET_BUFFER_SIZE 256
@@ -59,10 +74,61 @@ static int winsock_inicializado;
 #endif
 static int tabla_sockets_inicializada;
 
-void mx_set_exception(const char *message)
+static void guardar_mensaje_excepcion(const char *message)
 {
     snprintf(mensaje_excepcion_mx, sizeof(mensaje_excepcion_mx), "%s",
              message ? message : "Excepcion sin mensaje");
+}
+
+static void capturar_traza_excepcion(void *caller_address, void *current_frame)
+{
+    traza_excepcion_mx_count = 0;
+    if (caller_address)
+        traza_excepcion_mx[traza_excepcion_mx_count++] = caller_address;
+
+    void **frame = (void **)current_frame;
+    uintptr_t previous_frame = (uintptr_t)frame;
+    while (frame && traza_excepcion_mx_count < MX_EXCEPTION_TRACE_DEPTH)
+    {
+        void *return_address = frame[1];
+        if (return_address && return_address != caller_address)
+            traza_excepcion_mx[traza_excepcion_mx_count++] = return_address;
+
+        uintptr_t next_frame = (uintptr_t)frame[0];
+        if (next_frame <= previous_frame ||
+            next_frame - previous_frame > 1024 * 1024 ||
+            next_frame % sizeof(void *) != 0)
+            break;
+        frame = (void **)next_frame;
+        previous_frame = next_frame;
+    }
+}
+
+static void imprimir_traza_excepcion(void)
+{
+    if (traza_excepcion_mx_count == 0)
+        return;
+
+    fprintf(stderr, "Stack trace:\n");
+#ifndef _WIN32
+    char **symbols = backtrace_symbols(traza_excepcion_mx,
+                                       (int)traza_excepcion_mx_count);
+    if (symbols)
+    {
+        for (size_t frame = 0; frame < traza_excepcion_mx_count; ++frame)
+            fprintf(stderr, "  #%zu %s\n", frame, symbols[frame]);
+        free(symbols);
+        return;
+    }
+#endif
+    for (size_t frame = 0; frame < traza_excepcion_mx_count; ++frame)
+        fprintf(stderr, "  #%zu %p\n", frame, traza_excepcion_mx[frame]);
+}
+
+void mx_set_exception(const char *message)
+{
+    guardar_mensaje_excepcion(message);
+    capturar_traza_excepcion(MX_CALLER_ADDRESS(), MX_FRAME_ADDRESS());
 }
 
 const char *mx_last_exception(void)
@@ -77,8 +143,10 @@ const char *mx_exception_message(const char *message)
 
 void mx_uncaught_exception(const char *message)
 {
-    mx_set_exception(message);
+    guardar_mensaje_excepcion(message);
+    capturar_traza_excepcion(MX_CALLER_ADDRESS(), MX_FRAME_ADDRESS());
     fprintf(stderr, "Excepcion no capturada: %s\n", mensaje_excepcion_mx);
+    imprimir_traza_excepcion();
     exit(EXIT_FAILURE);
 }
 

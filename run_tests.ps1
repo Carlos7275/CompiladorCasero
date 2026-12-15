@@ -22,6 +22,7 @@ try {
         condicionales = @('25')
         ejemplo1 = @('Carlos', '30', '70.5')
         fibonacci = @('10')
+        memoria_extensa = @('12345', '19.55', '1', 'texto con espacios')
         paridad = @('7')
         programa = @('5')
         suma = @('5')
@@ -85,13 +86,30 @@ try {
 
         Write-Host 'Output:' -ForegroundColor Cyan
         Write-Host '-------------------------------------'
-        if ($inputMap.ContainsKey($filename)) {
+        if ($filename -eq 'memoria_extensa') {
+            $previousStressEnv = $env:MX_STRESS_ENV
+            $env:MX_STRESS_ENV = 'stress-activo'
+            try {
+                $executionOutput = @($inputMap[$filename] | & $outputExe 2>&1)
+                $executionStatus = $LASTEXITCODE
+            }
+            finally {
+                if ($null -eq $previousStressEnv) {
+                    Remove-Item Env:MX_STRESS_ENV -ErrorAction SilentlyContinue
+                }
+                else {
+                    $env:MX_STRESS_ENV = $previousStressEnv
+                }
+            }
+        }
+        elseif ($inputMap.ContainsKey($filename)) {
             $executionOutput = @($inputMap[$filename] | & $outputExe 2>&1)
+            $executionStatus = $LASTEXITCODE
         }
         else {
             $executionOutput = @(& $outputExe 2>&1)
+            $executionStatus = $LASTEXITCODE
         }
-        $executionStatus = $LASTEXITCODE
         $executionOutput | Select-Object -First 50 | ForEach-Object { Write-Host $_ }
         Write-Host '-------------------------------------'
 

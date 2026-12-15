@@ -19,13 +19,6 @@ YELLOW='\033[1;33m'
 BLUE='\033[0;34m'
 NC='\033[0m' # No Color
 
-# Mapeo de programas con entrada automática
-declare -A INPUT_MAP
-INPUT_MAP["adivinanza"]="42\n" # Número secreto
-INPUT_MAP["palindromo"]="hola\n"
-INPUT_MAP["calculadora"]="10\n5\n"
-INPUT_MAP["condicionales"]="25\n"
-
 echo -e "${BLUE}=====================================${NC}"
 echo -e "${BLUE}VALIDACION INTEGRAL DEL COMPILADOR${NC}"
 echo -e "${BLUE}Versión 1.0 - Suite de Pruebas${NC}"
@@ -49,16 +42,30 @@ fi
 run_with_input() {
     local binary=$1
     local filename=$2
-    
-    if [ -n "${INPUT_MAP[$filename]}" ]; then
-        # Programa requiere entrada automática
-        echo -e "${INPUT_MAP[$filename]}" | "$binary" 2>&1
-        return $?
+    local test_input
+
+    case "$filename" in
+        adivinanza) test_input='42\n' ;;
+        palindromo) test_input='hola\n' ;;
+        calculadora) test_input='10\n5\n' ;;
+        condicionales) test_input='25\n' ;;
+        ejemplo1) test_input='Carlos\n30\n70.5\n' ;;
+        fibonacci) test_input='10\n' ;;
+        memoria_extensa) test_input='12345\n19.55\n1\ntexto con espacios\n' ;;
+        paridad) test_input='7\n' ;;
+        programa) test_input='5\n' ;;
+        suma) test_input='5\n' ;;
+        tablas) test_input='5\n' ;;
+        temperatura) test_input='10\n2\n' ;;
+        *) "$binary" 2>&1; return $? ;;
+    esac
+
+    if [ "$filename" = "memoria_extensa" ]; then
+        printf '%b' "$test_input" | MX_STRESS_ENV="stress-activo" "$binary" 2>&1
     else
-        # Programa sin entrada interactiva
-        "$binary" 2>&1
-        return $?
+        printf '%b' "$test_input" | "$binary" 2>&1
     fi
+    return $?
 }
 
 # Iterar sobre todos los archivos .mx en el directorio de tests
@@ -93,8 +100,9 @@ for test_file in "$TESTS_DIR"/*.mx; do
     if [ -f "$output_binary" ]; then
         echo -e "${BLUE}Output:${NC}"
         echo "─────────────────────────────────────"
-        run_with_input "$output_binary" "$filename" | head -50
+        execution_output=$(run_with_input "$output_binary" "$filename" 2>&1)
         execution_status=$?
+        printf '%s\n' "$execution_output" | head -50
         echo "─────────────────────────────────────"
         
         if [ $execution_status -eq 0 ]; then

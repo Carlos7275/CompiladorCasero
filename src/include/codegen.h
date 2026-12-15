@@ -149,4 +149,5 @@ void generate_asm(FILE *f);
  */
 const char *nombre_asm_seguro(const char *nombre);
 
+char *resolver_operando_cadena(const char *s);
 #endif

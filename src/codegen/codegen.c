@@ -45,6 +45,8 @@ static void generate_code_for_node(ASTNode *node);
 static char *nombre_local_funcion_actual(const char *nombre, enum TipoDato tipo);
 static char *crear_temp_para_tipo(enum TipoDato tipo);
 static char *new_float_temp(void);
+static int es_operando_cadena(const char *s);
+char *resolver_operando_cadena(const char *s);
 
 static char *resolver_nombre_receptor(const char *nombre)
 {
@@ -502,7 +504,6 @@ static const char *mem_ref(const char *operando);
 static void emitir_carga_entero(FILE *f, const char *reg, const char *op);
 static void emitir_guardado_entero(FILE *f, const char *op, const char *reg);
 static void emitir_guardado_float(FILE *f, const char *op, const char *reg);
-static char *resolver_entorno(const char *operando);
 int is_valid_varname(const char *s);
 static enum TipoDato tipo_nodo(const ASTNode *node)
 {
@@ -665,6 +666,27 @@ static char *generate_code_for_expression(ASTNode *expr_node)
                  tamano_clase_codegen(expr_node->tipo_nombre, 0));
         result_name = new_temp();
         emit_quad(IR_ALLOC_OBJECT, expr_node->tipo_nombre, size_text, result_name);
+        ASTNode *constructor = buscar_metodo_codegen(expr_node->tipo_nombre,
+                                                    "__constructor", 0);
+        if (constructor)
+        {
+            ArgumentoGenerado arguments[64];
+            size_t argument_count = 0;
+            ASTNode *argument = expr_node->parametros;
+            while (argument && argument_count < 64)
+            {
+                arguments[argument_count].valor =
+                    generate_code_for_expression(argument);
+                arguments[argument_count].tipo = argument->resolved_type;
+                ++argument_count;
+                argument = argument->siguiente_hermano;
+            }
+            char *constructor_result = generar_llamada_inline(
+                constructor, result_name, arguments, argument_count);
+            free(constructor_result);
+            for (size_t index = 0; index < argument_count; ++index)
+                free(arguments[index].valor);
+        }
         break;
     }
 
@@ -780,29 +802,17 @@ static char *generate_code_for_expression(ASTNode *expr_node)
             free(packed_args);
             break;
         }
-        if (strcmp(native, "Entorno") == 0)
+        if (strcmp(native, "Entorno") == 0 || strcmp(native, "ExisteEntorno") == 0)
         {
             char *clave = expr_node->hijo_der
                               ? generate_code_for_expression(expr_node->hijo_der)
-                              : NULL;
-            result_name = resolver_entorno(clave ? clave : "\"\"");
-            free(clave);
-            break;
-        }
-        if (strcmp(native, "ExisteEntorno") == 0)
-        {
-            char *clave = NULL;
-            if (expr_node->hijo_der)
-                clave = generate_code_for_expression(expr_node->hijo_der);
-            else
+                              : strdup("\"\"");
+            if (!clave)
                 clave = strdup("\"\"");
 
-            char *valor = resolver_entorno(clave);
-            result_name = new_temp();
-            emit_quad(IR_ASSIGN, valor && strcmp(valor, "\"\"") != 0 ? "1" : "0", NULL, result_name);
-
+            result_name = strcmp(native, "Entorno") == 0 ? new_string_temp() : new_temp();
+            emit_quad(IR_NATIVE_CALL, native, clave, result_name);
             free(clave);
-            free(valor);
             break;
         }
         if (es_funcion_nativa(native))
@@ -1276,33 +1286,6 @@ static int es_funcion_nativa(const char *nombre)
     return 0;
 }
 
-static char *resolver_entorno(const char *operando)
-{
-    if (!operando || strlen(operando) < 2 ||
-        operando[0] != '"' || operando[strlen(operando) - 1] != '"')
-        return strdup("\"\"");
-    size_t key_len = strlen(operando) - 2;
-    char *key = malloc(key_len + 1);
-    memcpy(key, operando + 1, key_len);
-    key[key_len] = '\0';
-    const char *value = getenv(key);
-    free(key);
-    if (!value)
-        return strdup("\"\"");
-
-    char *result = malloc(strlen(value) * 2 + 3);
-    size_t j = 0;
-    result[j++] = '"';
-    for (size_t i = 0; value[i] != '\0'; i++)
-    {
-        if (value[i] == '"' || value[i] == '\\')
-            result[j++] = '\\';
-        result[j++] = value[i];
-    }
-    result[j++] = '"';
-    result[j] = '\0';
-    return result;
-}
 
 static void generate_code_for_declaration(ASTNode *decl_node)
 {
@@ -2542,11 +2525,82 @@ static void emitir_parametros_recursivos(FILE *f, ASTNode *fn)
                 if (strcmp(current_asm_recursive_layout->slots[i].name, local) == 0) { slot=&current_asm_recursive_layout->slots[i]; break; }
         if (!slot) { free(local); continue; }
 #if defined(_WIN32)
-        fprintf(f, "    mov rax, [rbp+%d]\n    mov [rbp-%d], rax\n", 48 + index*8, slot->offset);
+    fprintf(f, "    mov rax, [rbp+%d]\n    mov [rbp-%d], rax\n", 16 + index*8, slot->offset);
 #else
     fprintf(f, "    mov rax, [rbp+%d]\n    mov [rbp-%d], rax\n", 16 + index*8, slot->offset);
 #endif
         free(local);
+    }
+}
+
+static int es_inmediato_push_32(const char *operando)
+{
+    char *end = NULL;
+    errno = 0;
+    intmax_t valor = strtoimax(operando, &end, 10);
+    return errno == 0 && end != operando && *end == '\0' &&
+           valor >= INT32_MIN && valor <= INT32_MAX;
+}
+
+static void emitir_llamada_funcion(FILE *f, const Quadruple *q)
+{
+    char argumentos_texto[4096];
+    snprintf(argumentos_texto, sizeof(argumentos_texto), "%s",
+             q->arg2 ? q->arg2 : "");
+    char *argumentos[64] = {0};
+    int cantidad_argumentos = 0;
+    char *argumento = strtok(argumentos_texto, "|");
+    while (argumento && cantidad_argumentos < 64)
+    {
+        argumentos[cantidad_argumentos++] = argumento;
+        argumento = strtok(NULL, "|");
+    }
+
+    int padding = (cantidad_argumentos % 2 == 1) ? 8 : 0;
+    if (padding)
+        fprintf(f, "    sub rsp, 8\n");
+#if defined(_WIN32)
+    fprintf(f, "    sub rsp, 32\n");
+#endif
+
+    for (int index = cantidad_argumentos - 1; index >= 0; --index)
+    {
+        if (is_number(argumentos[index]))
+        {
+            if (es_inmediato_push_32(argumentos[index]))
+                fprintf(f, "    push %s\n", argumentos[index]);
+            else
+            {
+                fprintf(f, "    mov rax, %s\n", argumentos[index]);
+                fprintf(f, "    push rax\n");
+            }
+        }
+        else if (strncmp(argumentos[index], "__float_", 8) == 0)
+        {
+            unsigned long long bits = 0;
+            sscanf(argumentos[index] + 8, "%llx", &bits);
+            fprintf(f, "    mov rax, 0x%llx\n", bits);
+            fprintf(f, "    push rax\n");
+        }
+        else
+            fprintf(f, "    push qword %s\n", mem_ref(argumentos[index]));
+    }
+
+    fprintf(f, "    call %s\n", asm_symbol(q->arg1));
+    if (cantidad_argumentos)
+        fprintf(f, "    add rsp, %d\n", cantidad_argumentos * 8);
+#if defined(_WIN32)
+    fprintf(f, "    add rsp, 32\n");
+#endif
+    if (padding)
+        fprintf(f, "    add rsp, 8\n");
+
+    if (q->result)
+    {
+        if (es_operando_flotante_codegen(q->result))
+            fprintf(f, "    movsd %s, xmm0\n", mem_ref(q->result));
+        else
+            fprintf(f, "    mov %s, rax\n", mem_ref(q->result));
     }
 }
 
@@ -2583,6 +2637,7 @@ void generate_asm(FILE *f)
     int uses_sockets = 0;
     int uses_decimales = 0;
     int uses_file_io = 0;
+    int uses_env = 0;
     int uses_debugger = 0;
     int uses_exceptions = 0;
     int uses_objects = 0;
@@ -2607,6 +2662,9 @@ void generate_asm(FILE *f)
     {
         Quadruple *q = &ir_code[i];
         if (q->op == IR_ALLOC_OBJECT)
+            uses_objects = 1;
+        if (q->op == IR_NATIVE_CALL && q->arg1 &&
+            strcmp(q->arg1, "__mx_free_object") == 0)
             uses_objects = 1;
         if (q->op == IR_DEBUG_STEP)
             uses_debugger = 1;
@@ -2642,6 +2700,8 @@ void generate_asm(FILE *f)
         else if (q->op == IR_NATIVE_CALL)
         {
             const char *native = asm_symbol(q->arg1);
+            if (strcmp(native, "Entorno") == 0 || strcmp(native, "ExisteEntorno") == 0)
+                uses_env = 1;
             if (strcmp(native, "AbrirArchivo") == 0 ||
                 strcmp(native, "LeerLinea") == 0 ||
                 strcmp(native, "LeerTodoArchivo") == 0 ||
@@ -2815,7 +2875,7 @@ void generate_asm(FILE *f)
                     snprintf(declared_vars[declared_vars_count++], sizeof(declared_vars[0]), "%s", var);
                     EntradaSimbolo *entry = buscar_simbolo_en_subarbol(global_symbol_table_ref, var);
                     if ((entry != NULL && entry->tipo == STRING) ||
-                        es_temporal_prefijado(var, 's'))
+                        es_operando_cadena(var))
                         fprintf(f, "    %s resb 256\n", var);
                     else
                         fprintf(f, "    %s resb 8\n", var);
@@ -2841,7 +2901,7 @@ void generate_asm(FILE *f)
                     snprintf(declared_vars[declared_vars_count++], sizeof(declared_vars[0]), "%s", asm_arg);
                     EntradaSimbolo *entry = buscar_simbolo_en_subarbol(global_symbol_table_ref, arg);
                     if ((entry && entry->tipo == STRING) ||
-                        es_temporal_prefijado(asm_arg, 's'))
+                        es_operando_cadena(asm_arg))
                         fprintf(f, "    %s resb 256\n", asm_arg);
                     else
                         fprintf(f, "    %s resb 8\n", asm_arg);
@@ -2860,7 +2920,10 @@ void generate_asm(FILE *f)
         fprintf(f, "extern %s\n", scanf_sym);
     {
         if (uses_objects)
+        {
             fprintf(f, "extern %scalloc\n", runtime_prefix);
+            fprintf(f, "extern %sfree\n", runtime_prefix);
+        }
         const char *native_prefix =
 #if defined(__APPLE__)
             "_";
@@ -2895,6 +2958,8 @@ void generate_asm(FILE *f)
             fprintf(f, "extern %sround\n", native_prefix);
         if (uses_rand)
             fprintf(f, "extern %srand\n", native_prefix);
+        if (uses_env)
+            fprintf(f, "extern %sgetenv\n", native_prefix);
         if (uses_http_request)
             fprintf(f, "extern %smx_http_request\n", native_prefix);
         if (uses_tls && uses_http_request)
@@ -3017,7 +3082,11 @@ void generate_asm(FILE *f)
             if (q->op == IR_LOAD_FIELD)
             {
                 if (field->declared_type_info == STRING)
-                    fprintf(f, "    lea rax, [rbx+%d]\n    mov [rel %s], rax\n",
+                    fprintf(f,
+                            "    lea rsi, [rbx+%d]\n"
+                            "    lea rdi, [rel %s]\n"
+                            "    mov ecx, 256\n"
+                            "    rep movsb\n",
                             offset, asm_symbol(q->result));
                 else
                     fprintf(f, "    mov rax, [rbx+%d]\n    mov [rel %s], rax\n",
@@ -3025,13 +3094,27 @@ void generate_asm(FILE *f)
             }
             else if (field->declared_type_info == STRING)
             {
-                if (is_string_literal(asm_symbol(q->result)))
+                char *source_string = resolver_operando_cadena(asm_symbol(q->result));
+                const char *source_name = source_string ? source_string : asm_symbol(q->result);
+
+                if (is_string_literal(source_name))
+                {
                     fprintf(f, "    lea rsi, [rel str_%d_3]\n", i);
-                else if (es_temporal_prefijado(asm_symbol(q->result), 's'))
-                    fprintf(f, "    mov rsi, [rel %s]\n", asm_symbol(q->result));
+                }
                 else
-                    fprintf(f, "    lea rsi, [rel %s]\n", asm_symbol(q->result));
+                {
+                    /*
+                     * Las variables y temporales Cadena se reservan como
+                     * buffers inline de 256 bytes (resb 256), no como
+                     * punteros. Por tanto, hay que copiar desde la DIRECCION
+                     * del buffer. Usar `mov rsi, [rel source_name]` lee los
+                     * primeros ocho caracteres como si fueran una dirección
+                     * y puede provocar EXC_BAD_ACCESS (p. ej. "Carlos").
+                     */
+                    fprintf(f, "    lea rsi, [rel %s]\n", source_name);
+                }
                 fprintf(f, "    lea rdi, [rbx+%d]\n    mov ecx, 256\n    rep movsb\n", offset);
+                free(source_string);
             }
             else if (is_number(asm_symbol(q->result)))
                 fprintf(f, "    mov qword [rbx+%d], %s\n", offset, asm_symbol(q->result));
@@ -3087,18 +3170,19 @@ void generate_asm(FILE *f)
             {
                 // Copiar cadena byte a byte
                 EntradaSimbolo *entry_result = buscar_simbolo_en_subarbol(global_symbol_table_ref, q->result);
-                if (entry_result != NULL && entry_result->tipo == STRING)
+                if ((entry_result != NULL && entry_result->tipo == STRING) ||
+                    es_operando_cadena(asm_symbol(q->result)))
                 {
                     // Generar código para copiar la cadena
                     fprintf(f,
                             "    lea rsi, [rel str_%d]\n"
                             "    lea rdi, [rel %s]\n"
                             "    xor rcx, rcx\n"
-                            ".copy_str_%d:\n"
+                            "__mx_copy_str_%d:\n"
                             "    lodsb\n"
                             "    stosb\n"
                             "    test al, al\n"
-                            "    jnz .copy_str_%d\n",
+                            "    jnz __mx_copy_str_%d\n",
                             i, asm_symbol(q->result), i, i);
                 }
                 else
@@ -3107,21 +3191,61 @@ void generate_asm(FILE *f)
                     fprintf(f, "    lea rax, [rel str_%d]\n    mov [rel %s], rax\n", i, asm_symbol(q->result));
                 }
             }
-            else if (es_temporal_prefijado(asm_symbol(q->arg1), 's') &&
-                     buscar_simbolo_en_subarbol(global_symbol_table_ref, q->result) != NULL &&
-                     buscar_simbolo_en_subarbol(global_symbol_table_ref, q->result)->tipo == STRING)
+            else if ((buscar_simbolo_en_subarbol(global_symbol_table_ref, q->result) != NULL &&
+                      buscar_simbolo_en_subarbol(global_symbol_table_ref, q->result)->tipo == STRING) ||
+                     es_operando_cadena(asm_symbol(q->result)))
             {
+                char *source_string = resolver_operando_cadena(asm_symbol(q->arg1));
+                const char *source_name = source_string ? source_string : asm_symbol(q->arg1);
+                int source_is_returned_pointer = 0;
+
+                /*
+                 * La mayoría de los operandos Cadena son buffers inline de
+                 * 256 bytes. Algunas nativas, en cambio, guardan en el temporal
+                 * el puntero devuelto por el runtime. En ese caso debemos
+                 * desreferenciar el temporal para obtener el origen real.
+                 */
+                for (int previous = 0; previous < i; ++previous)
+                {
+                    const Quadruple *producer = &ir_code[previous];
+                    if (producer->op != IR_NATIVE_CALL || !producer->result ||
+                        strcmp(asm_symbol(producer->result), source_name) != 0 ||
+                        !producer->arg1)
+                        continue;
+
+                    const char *native = asm_symbol(producer->arg1);
+                    source_is_returned_pointer =
+                        strcmp(native, "UltimoError") == 0 ||
+                        strcmp(native, "ObtenerMensaje") == 0 ||
+                        strcmp(native, "LeerLinea") == 0 ||
+                        strcmp(native, "LeerTodoArchivo") == 0 ||
+                        strcmp(native, "SocketRecibir") == 0 ||
+                        strcmp(native, "SocketRecibirLinea") == 0 ||
+                        strcmp(native, "SocketRecibirUDP") == 0 ||
+                        strcmp(native, "SocketDireccionRemota") == 0 ||
+                        strcmp(native, "Http") == 0 ||
+                        strcmp(native, "HttpTLS") == 0 ||
+                        strcmp(native, "HttpCuerpo") == 0 ||
+                        strcmp(native, "HttpCabeceras") == 0;
+                    break;
+                }
+
+                if (source_is_returned_pointer)
+                    fprintf(f, "    mov rsi, [rel %s]\n", source_name);
+                else
+                    fprintf(f, "    lea rsi, [rel %s]\n", source_name);
+
                 fprintf(f,
-                        "    mov rsi, [rel %s]\n"
                         "    lea rdi, [rel %s]\n"
                         "    xor rcx, rcx\n"
-                        ".copy_native_str_%d:\n"
+                        "__mx_copy_native_str_%d:\n"
                         "    mov al, [rsi + rcx]\n"
                         "    mov [rdi + rcx], al\n"
                         "    inc rcx\n"
                         "    test al, al\n"
-                        "    jnz .copy_native_str_%d\n",
-                        asm_symbol(q->arg1), asm_symbol(q->result), i, i);
+                        "    jnz __mx_copy_native_str_%d\n",
+                        asm_symbol(q->result), i, i);
+                free(source_string);
             }
             else
             {
@@ -3544,10 +3668,10 @@ void generate_asm(FILE *f)
                             asm_symbol(q->arg1), printf_sym);
                 }
             }
-            else if (es_temporal_prefijado(asm_symbol(q->arg1), 's'))
+            else if (es_operando_cadena(asm_symbol(q->arg1)))
             {
                 fprintf(f,
-                        "    mov rsi, [rel %s]\n"
+                        "    lea rsi, [rel %s]\n"
                         "    lea rdi, [rel fmt_str]\n"
                         "    xor eax, eax\n"
                         "    call %s\n",
@@ -3567,52 +3691,8 @@ void generate_asm(FILE *f)
         }
 
         case IR_CALL:
-        {
-            char args_call[4096];
-            snprintf(args_call, sizeof(args_call), "%s", q->arg2 ? q->arg2 : "");
-            char *argv[64] = {0}; int argc = 0;
-            char *tok = strtok(args_call, "|");
-            while (tok && argc < 64) { argv[argc++] = tok; tok = strtok(NULL, "|"); }
-#if defined(_WIN32)
-            /* Win64: el caller debe reservar 32 bytes de shadow space antes
-             * de colocar los argumentos en la pila. */
-            int pad = (argc % 2 == 1) ? 8 : 0;
-            if (pad) fprintf(f, "    sub rsp, 8\n");
-            fprintf(f, "    sub rsp, 32\n");
-#else
-            /* SysV: con el prólogo actual, una cantidad impar de pushes
-             * requiere 8 bytes de padding para conservar la alineación de 16
-             * bytes antes del CALL. El padding va antes de los argumentos. */
-            int pad = (argc % 2 == 1) ? 8 : 0;
-            if (pad) fprintf(f, "    sub rsp, 8\n");
-#endif
-            for (int n = argc - 1; n >= 0; --n)
-            {
-                if (is_number(argv[n])) fprintf(f, "    mov rax, %s\n", argv[n]);
-                else if (strncmp(argv[n], "__float_", 8) == 0)
-                {
-                    unsigned long long bits = 0; sscanf(argv[n] + 8, "%llx", &bits);
-                    fprintf(f, "    mov rax, 0x%llx\n", bits);
-                }
-                else fprintf(f, "    mov rax, %s\n", mem_ref(argv[n]));
-                fprintf(f, "    push rax\n");
-            }
-            fprintf(f, "    call %s\n", asm_symbol(q->arg1));
-            if (argc) fprintf(f, "    add rsp, %d\n", argc * 8);
-#if defined(_WIN32)
-            fprintf(f, "    add rsp, 32\n");
-#endif
-            if (pad) fprintf(f, "    add rsp, 8\n");
-#if defined(_WIN32)
-            fprintf(f, "    add rsp, 32\n");
-#endif
-            if (q->result)
-            {
-                if (es_operando_flotante_codegen(q->result)) fprintf(f, "    movsd %s, xmm0\n", mem_ref(q->result));
-                else fprintf(f, "    mov %s, rax\n", mem_ref(q->result));
-            }
+            emitir_llamada_funcion(f, q);
             break;
-        }
 
         case IR_NATIVE_CALL:
         {
@@ -3632,7 +3712,61 @@ void generate_asm(FILE *f)
                             strcmp(asm_symbol(q->arg1), "Comparar") == 0 ||
                             strcmp(asm_symbol(q->arg1), "Contiene") == 0;
             const char *native_name = asm_symbol(q->arg1);
-            if (strcmp(native_name, "UltimoError") == 0)
+            if (strcmp(native_name, "__mx_free_object") == 0)
+            {
+#if defined(_WIN32)
+                fprintf(f, "    mov rcx, [rel %s]\n", asm_symbol(first));
+#else
+                fprintf(f, "    mov rdi, [rel %s]\n", asm_symbol(first));
+#endif
+                fprintf(f, "    call %sfree\n", native_prefix);
+            }
+            else if (strcmp(native_name, "Entorno") == 0 ||
+                     strcmp(native_name, "ExisteEntorno") == 0)
+            {
+#if defined(_WIN32)
+                const char *key_reg = "rcx";
+#else
+                const char *key_reg = "rdi";
+#endif
+                if (is_string_literal(first))
+                    fprintf(f, "    lea %s, [rel str_native_%d_0]\n", key_reg, i);
+                else
+                    fprintf(f, "    lea %s, [rel %s]\n", key_reg, asm_symbol(first));
+                fprintf(f, "    call %sgetenv\n", native_prefix);
+                if (strcmp(native_name, "ExisteEntorno") == 0)
+                {
+                    fprintf(f, "    test rax, rax\n    setne al\n    movzx rax, al\n    mov [rel %s], rax\n",
+                            asm_symbol(q->result));
+                }
+                else
+                {
+                    fprintf(f,
+                            "    test rax, rax\n"
+                            "    jz __mx_env_empty_%d\n"
+                            "    mov rsi, rax\n"
+                            "    lea rdi, [rel %s]\n"
+                            "    xor rcx, rcx\n"
+                            "__mx_env_copy_%d:\n"
+                            "    cmp rcx, 255\n"
+                            "    jae __mx_env_truncate_%d\n"
+                            "    mov al, [rsi + rcx]\n"
+                            "    mov [rdi + rcx], al\n"
+                            "    test al, al\n"
+                            "    jz __mx_env_done_%d\n"
+                            "    inc rcx\n"
+                            "    jmp __mx_env_copy_%d\n"
+                            "__mx_env_truncate_%d:\n"
+                            "    mov byte [rdi + 255], 0\n"
+                            "    jmp __mx_env_done_%d\n"
+                            "__mx_env_empty_%d:\n"
+                            "    mov byte [rel %s], 0\n"
+                            "__mx_env_done_%d:\n",
+                            i, asm_symbol(q->result), i, i, i, i, i, i, i,
+                            asm_symbol(q->result), i);
+                }
+            }
+            else if (strcmp(native_name, "UltimoError") == 0)
                 fprintf(f, "    call %smx_last_exception\n    mov [rel %s], rax\n",
                         native_prefix, asm_symbol(q->result));
             else if (strcmp(native_name, "ObtenerMensaje") == 0)
@@ -4347,7 +4481,9 @@ void generate_asm(FILE *f)
                 break;
             case IR_THROW:
 #if defined(_WIN32)
-                if (es_temporal_prefijado(qf->arg1, 's'))
+                if (is_string_literal(asm_symbol(qf->arg1)))
+                    fprintf(f, "    lea rcx, [rel str_%d]\n", j);
+                else if (es_temporal_prefijado(qf->arg1, 's'))
                     emitir_carga_entero(f, "rcx", qf->arg1);
                 else
                     fprintf(f, "    lea rcx, %s\n", mem_ref(qf->arg1));
@@ -4357,7 +4493,9 @@ void generate_asm(FILE *f)
                 else
                     fprintf(f, "    call %smx_uncaught_exception\n    ud2\n", runtime_prefix);
 #else
-                if (es_temporal_prefijado(qf->arg1, 's'))
+                if (is_string_literal(asm_symbol(qf->arg1)))
+                    fprintf(f, "    lea rdi, [rel str_%d]\n", j);
+                else if (es_temporal_prefijado(qf->arg1, 's'))
                     emitir_carga_entero(f, "rdi", qf->arg1);
                 else
                     fprintf(f, "    lea rdi, %s\n", mem_ref(qf->arg1));
@@ -4390,27 +4528,20 @@ void generate_asm(FILE *f)
                 fprintf(f,"    mov [rdx + rax*8], rcx\n");
                 break;
             }
-            case IR_CALL:
-            {
-                char acopy[4096]; snprintf(acopy,sizeof(acopy),"%s",qf->arg2?qf->arg2:""); char *av[64]={0}; int ac=0; char *tk=strtok(acopy,"|"); while(tk&&ac<64){av[ac++]=tk;tk=strtok(NULL,"|");}
+            case IR_NATIVE_CALL:
+                if (qf->arg1 && strcmp(qf->arg1, "__mx_free_object") == 0)
+                {
 #if defined(_WIN32)
-                int pad=(ac%2==1)?8:0;
-                if(pad)fprintf(f,"    sub rsp,8\n");
-                fprintf(f,"    sub rsp,32\n");
+                    emitir_carga_entero(f, "rcx", qf->arg2);
 #else
-                int pad=(ac%2==1)?8:0;
-                if(pad)fprintf(f,"    sub rsp,8\n");
+                    emitir_carga_entero(f, "rdi", qf->arg2);
 #endif
-                for(int n=ac-1;n>=0;--n){ if(is_number(av[n]))fprintf(f,"    mov rax,%s\n",av[n]); else if(strncmp(av[n],"__float_",8)==0){unsigned long long bits=0;sscanf(av[n]+8,"%llx",&bits);fprintf(f,"    mov rax,0x%llx\n",bits);} else fprintf(f,"    mov rax,%s\n",mem_ref(av[n])); fprintf(f,"    push rax\n"); }
-                fprintf(f,"    call %s\n",asm_symbol(qf->arg1));
-                if(ac)fprintf(f,"    add rsp,%d\n",ac*8);
-#if defined(_WIN32)
-                fprintf(f,"    add rsp,32\n");
-#endif
-                if(pad)fprintf(f,"    add rsp,8\n");
-                if(qf->result){if(es_operando_flotante_codegen(qf->result))fprintf(f,"    movsd %s,xmm0\n",mem_ref(qf->result));else fprintf(f,"    mov %s,rax\n",mem_ref(qf->result));}
+                    fprintf(f, "    call %sfree\n", runtime_prefix);
+                }
                 break;
-            }
+            case IR_CALL:
+                emitir_llamada_funcion(f, qf);
+                break;
             case IR_IF_FALSE_GOTO: emitir_carga_entero(f,"rax",qf->arg1); fprintf(f,"    cmp rax,0\n    je %s\n",asm_symbol(qf->result)); break;
             case IR_GOTO: fprintf(f,"    jmp %s\n",asm_symbol(qf->result)); break;
             default: break;
@@ -4527,6 +4658,33 @@ static char *new_string_temp(void)
 static int es_temporal_prefijado(const char *s, char prefix)
 {
     return s && s[0] == prefix && isdigit((unsigned char)s[1]);
+}
+
+char *resolver_operando_cadena(const char *s)
+{
+    if (!s)
+        return NULL;
+
+    /*
+     * Solo resolver como cadena los operandos que ya tienen una identidad
+     * de cadena. No convertir sufijos "_i_" a "_s_": eso puede transformar
+     * una variable Entero en una referencia a un símbolo inexistente.
+     */
+    if (es_temporal_prefijado(s, 's') || strstr(s, "_s_") != NULL ||
+        (strcmp(s, "__return") == 0 && current_return_type == STRING))
+        return strdup(s);
+
+    return NULL;
+}
+
+static int es_operando_cadena(const char *s)
+{
+    if (!s)
+        return 0;
+
+    return es_temporal_prefijado(s, 's') ||
+           (strcmp(s, "__return") == 0 && current_return_type == STRING) ||
+           strstr(s, "_s_") != NULL;
 }
 
 /**
@@ -4767,6 +4925,21 @@ static void generate_code_for_node(ASTNode *node)
         break;
     case AST_DECLARACION_TIPO:
         break;
+    case AST_DESTRUIR_STMT:
+    {
+        ASTNode *object = node->hijo_izq;
+        if (object && object->type == AST_IDENTIFICADOR && object->valor.nombre_id)
+        {
+            char *receiver = resolver_nombre_receptor(object->valor.nombre_id);
+            ASTNode *destructor = buscar_metodo_codegen(object->tipo_nombre,
+                                                       "__destructor", 0);
+            if (destructor)
+                generar_llamada_inline(destructor, receiver, NULL, 0);
+            emit_quad(IR_NATIVE_CALL, "__mx_free_object", receiver, NULL);
+            free(receiver);
+        }
+        break;
+    }
     case AST_FUNCION:
         /* Functions are expanded at call sites by the compact backend. */
         break;

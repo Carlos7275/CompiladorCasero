@@ -182,6 +182,7 @@ Mostrar("Factorial de ", n, " es ", fact, "\n");
 
 ## 📚 Documentación Completa
 
+- [MANUAL_COMPILADOR.md](./MANUAL_COMPILADOR.md) - Recorrido didáctico del proceso completo de compilación.
 - [ARCHITECTURE.md](./ARCHITECTURE.md) - Arquitectura interna del compilador
 - [BUILDING.md](./BUILDING.md) - Guía detallada de compilación
 - [TESTING.md](./TESTING.md) - Protocolo de pruebas
@@ -477,7 +478,20 @@ Mostrar(elemento.valor(), "\n");
 ```
 `Nuevo(Clase)` crea una instancia dinámica; los campos heredados comparten el
 mismo objeto y las llamadas virtuales seleccionan la sobrescritura según su
-tipo dinámico. La herencia es simple y `Nuevo` no recibe argumentos.
+tipo dinámico. La herencia es simple. Las clases pueden declarar un constructor
+con parámetros y un destructor sin parámetros:
+```mx
+Clase Recurso {
+    Privado Entero valor;
+    Publico Constructor(Entero inicial) { este.valor = inicial; }
+    Publico Destructor() { Mostrar("Liberando: ", este.valor, "\n"); }
+};
+
+Recurso recurso = Nuevo(Recurso, 37);
+Destruir(recurso);
+```
+`Destruir(variable)` ejecuta el destructor y libera la instancia. La destrucción
+es explícita; cada objeto debe destruirse una sola vez y no debe usarse después.
 
 ### Funciones nativas
 

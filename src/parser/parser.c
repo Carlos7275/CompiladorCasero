@@ -403,7 +403,67 @@ ASTNode *parseSentenciaODeclaracion(void)
                     consumirToken();
             }
 
-            ASTNode *member = parseSentenciaODeclaracion();
+            ASTNode *member = NULL;
+            struct Token *special_method = peekToken();
+            if (special_method && special_method->TipoToken == PalRes &&
+                (strcmp(special_method->Lexema, "Constructor") == 0 ||
+                 strcmp(special_method->Lexema, "Destructor") == 0))
+            {
+                int is_constructor = strcmp(special_method->Lexema, "Constructor") == 0;
+                consumirToken();
+                member = crearNodoAST(AST_FUNCION, special_method->Renglon,
+                                      special_method->Columna);
+                member->hijo_izq = crearNodoAST(AST_IDENTIFICADOR,
+                                                special_method->Renglon,
+                                                special_method->Columna);
+                member->hijo_izq->valor.nombre_id = strdup(
+                    is_constructor ? "__constructor" : "__destructor");
+                member->return_type = TIPO_VOID;
+                match(ESPECIAL, "(");
+                ASTNode *parameter_head = NULL;
+                ASTNode *parameter_tail = NULL;
+                while (is_constructor && peekToken() &&
+                       strcmp(peekToken()->Lexema, ")") != 0)
+                {
+                    struct Token *type_token = consumirToken();
+                    struct Token *name_token = peekToken();
+                    if (!type_token || !name_token || name_token->TipoToken != ID)
+                    {
+                        fprintf(stderr,
+                                "Parametro invalido en (R%d, C%d): se esperaba <Tipo> <Identificador>.\n",
+                                type_token ? type_token->Renglon : special_method->Renglon,
+                                type_token ? type_token->Columna : special_method->Columna);
+                        exit(EXIT_FAILURE);
+                    }
+                    consumirToken();
+                    ASTNode *parameter = crearNodoAST(AST_DECLARACION_VAR,
+                                                      type_token->Renglon,
+                                                      type_token->Columna);
+                    parameter->declared_type_info = type_token->tipoDato;
+                    parameter->hijo_izq = crearNodoAST(AST_IDENTIFICADOR,
+                                                       name_token->Renglon,
+                                                       name_token->Columna);
+                    parameter->hijo_izq->valor.nombre_id = strdup(name_token->Lexema);
+                    if (!parameter_head)
+                        parameter_head = parameter;
+                    else
+                        parameter_tail->siguiente_hermano = parameter;
+                    parameter_tail = parameter;
+                    if (peekToken() && strcmp(peekToken()->Lexema, ",") == 0)
+                        consumirToken();
+                    else
+                        break;
+                }
+                member->parametros = parameter_head;
+                match(ESPECIAL, ")");
+                match(ESPECIAL, "{");
+                member->hijo_der = parseBloqueSentencias();
+                match(ESPECIAL, "}");
+            }
+            else
+            {
+                member = parseSentenciaODeclaracion();
+            }
             if (!member)
                 continue;
             member->acceso_miembro = access;
@@ -426,6 +486,20 @@ ASTNode *parseSentenciaODeclaracion(void)
         if (peekToken() && strcmp(peekToken()->Lexema, ";") == 0)
             consumirToken();
         return class_node;
+    }
+
+    if (token_inicio_sentencia->TipoToken == PalRes &&
+        strcmp(token_inicio_sentencia->Lexema, "Destruir") == 0)
+    {
+        struct Token *destroy_token = consumirToken();
+        ASTNode *destroy_node = crearNodoAST(AST_DESTRUIR_STMT,
+                                             destroy_token->Renglon,
+                                             destroy_token->Columna);
+        match(ESPECIAL, "(");
+        destroy_node->hijo_izq = parseExpresion();
+        match(ESPECIAL, ")");
+        match(ESPECIAL, ";");
+        return destroy_node;
     }
 
     if (token_inicio_sentencia->TipoToken == PalRes &&
@@ -2108,6 +2182,24 @@ ASTNode *parseFactor(void)
             match(ID, NULL);
             node = crearNodoAST(AST_NUEVO, current_token->Renglon, current_token->Columna);
             node->tipo_nombre = strdup(class_token->Lexema);
+            ASTNode *argument_tail = NULL;
+            if (peekToken() && strcmp(peekToken()->Lexema, ",") == 0)
+                consumirToken();
+            while (peekToken() && strcmp(peekToken()->Lexema, ")") != 0)
+            {
+                ASTNode *argument = parseExpresion();
+                if (!node->parametros)
+                    node->parametros = argument;
+                else
+                    argument_tail->siguiente_hermano = argument;
+                argument_tail = argument;
+                while (argument_tail->siguiente_hermano)
+                    argument_tail = argument_tail->siguiente_hermano;
+                if (peekToken() && strcmp(peekToken()->Lexema, ",") == 0)
+                    consumirToken();
+                else
+                    break;
+            }
             match(ESPECIAL, ")");
         }
         else if (current_token->tipoDato == BOOL)

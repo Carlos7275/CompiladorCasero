@@ -521,35 +521,35 @@ static int link_executable(const char *obj_file, const char *output_name,
 #if defined(_WIN32)
     if (tls_enabled)
         written = snprintf(cmd, sizeof(cmd),
-                           "gcc \"%s\" \"runtime/mx_runtime.c\" -DMX_OPENSSL_ENABLED=1 "
+                           "gcc -fno-omit-frame-pointer \"%s\" \"runtime/mx_runtime.c\" -DMX_OPENSSL_ENABLED=1 "
                            "-I\"%s\" -o \"%s.exe\" -lm -lws2_32 \"%s\" \"%s\"",
                            obj_file, MX_OPENSSL_INCLUDE_DIR, output_name,
                            MX_OPENSSL_SSL_LIBRARY, MX_OPENSSL_CRYPTO_LIBRARY);
     else
-        written = snprintf(cmd, sizeof(cmd), "gcc \"%s\" \"runtime/mx_runtime.c\" -o \"%s.exe\" -lm -lws2_32", obj_file, output_name);
+        written = snprintf(cmd, sizeof(cmd), "gcc -fno-omit-frame-pointer \"%s\" \"runtime/mx_runtime.c\" -o \"%s.exe\" -lm -lws2_32", obj_file, output_name);
 #elif defined(__APPLE__)
     const char *link_arch = get_target_link_arch();
     if (tls_enabled)
         written = snprintf(cmd, sizeof(cmd),
-                           "clang -arch %s -Wl,-w \"%s\" \"runtime/mx_runtime.c\" "
+                           "clang -fno-omit-frame-pointer -arch %s -Wl,-w \"%s\" \"runtime/mx_runtime.c\" "
                            "-DMX_OPENSSL_ENABLED=1 -I\"%s\" -o \"%s\" -lm "
                            "\"%s\" \"%s\" -Wl,-rpath,\"%s\"",
                            link_arch, obj_file, MX_OPENSSL_INCLUDE_DIR, output_name,
                            MX_OPENSSL_SSL_LIBRARY, MX_OPENSSL_CRYPTO_LIBRARY,
                            MX_OPENSSL_LIBRARY_DIR);
     else
-        written = snprintf(cmd, sizeof(cmd), "clang -arch %s -Wl,-w \"%s\" \"runtime/mx_runtime.c\" -o \"%s\" -lm", link_arch, obj_file, output_name);
+        written = snprintf(cmd, sizeof(cmd), "clang -fno-omit-frame-pointer -arch %s -Wl,-w \"%s\" \"runtime/mx_runtime.c\" -o \"%s\" -lm", link_arch, obj_file, output_name);
 
 #else
     if (tls_enabled)
         written = snprintf(cmd, sizeof(cmd),
-                           "gcc \"%s\" \"runtime/mx_runtime.c\" -DMX_OPENSSL_ENABLED=1 "
+                           "gcc -fno-omit-frame-pointer \"%s\" \"runtime/mx_runtime.c\" -DMX_OPENSSL_ENABLED=1 "
                            "-I\"%s\" -o \"%s\" -lm \"%s\" \"%s\" -Wl,-rpath,\"%s\"",
                            obj_file, MX_OPENSSL_INCLUDE_DIR, output_name,
                            MX_OPENSSL_SSL_LIBRARY, MX_OPENSSL_CRYPTO_LIBRARY,
                            MX_OPENSSL_LIBRARY_DIR);
     else
-        written = snprintf(cmd, sizeof(cmd), "gcc \"%s\" \"runtime/mx_runtime.c\" -o \"%s\" -lm", obj_file, output_name);
+        written = snprintf(cmd, sizeof(cmd), "gcc -fno-omit-frame-pointer \"%s\" \"runtime/mx_runtime.c\" -o \"%s\" -lm", obj_file, output_name);
 #endif
 
     if (written < 0 || (size_t)written >= sizeof(cmd))

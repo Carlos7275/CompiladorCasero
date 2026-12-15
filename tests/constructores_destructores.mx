@@ -1,0 +1,22 @@
+Clase Recurso {
+    Privado Entero valor;
+    Privado Cadena valorStr;
+
+    Publico Constructor(Entero inicial, Cadena valorStr) {
+        este.valor = inicial;
+        este.valorStr = valorStr;
+        Mostrar("constructor: ", este.valor, "\n","Valor str:", este.valorStr,"\n");
+    }
+
+    Publico Destructor() {
+        Mostrar("destructor: ", este.valor, "\n");
+    }
+
+    Publico Entero obtener() {
+        Retornar este.valor;
+    }
+};
+
+Recurso recurso = Nuevo(Recurso, 37,"Carlos");
+Mostrar("valor: ", recurso.obtener(), "\n");
+Destruir(recurso);

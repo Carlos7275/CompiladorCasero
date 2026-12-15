@@ -753,6 +753,12 @@ void visit_ast_semantic(ASTNode *node)
 
         for (ASTNode *method = node->parametros; method; method = method->siguiente_hermano)
         {
+            if (method->hijo_izq &&
+                (strcmp(method->hijo_izq->valor.nombre_id, "__constructor") == 0 ||
+                 strcmp(method->hijo_izq->valor.nombre_id, "__destructor") == 0) &&
+                (method->es_virtual || method->es_override))
+                reportar_error_semantico(method->renglon, method->columna,
+                                         "Los constructores y destructores no pueden ser Virtual ni Sobrescribe.");
             ASTNode *base_type = node->tipo_nombre
                                      ? buscar_tipo(raiz_semantica->hijo_izq, node->tipo_nombre)
                                      : NULL;
@@ -814,6 +820,31 @@ void visit_ast_semantic(ASTNode *node)
                                               p->declared_type_info, p->renglon, p->columna);
         visit_ast_semantic(node->hijo_der);
         break;
+    case AST_DESTRUIR_STMT:
+    {
+        visit_ast_semantic(node->hijo_izq);
+        ASTNode *object_type = node->hijo_izq && node->hijo_izq->tipo_nombre
+                                   ? buscar_tipo(raiz_semantica->hijo_izq,
+                                                 node->hijo_izq->tipo_nombre)
+                                   : NULL;
+        if (!object_type || !object_type->es_clase)
+        {
+            reportar_error_semantico(node->renglon, node->columna,
+                                     "Destruir requiere una variable de tipo clase.");
+            break;
+        }
+        const char *destructor_owner = NULL;
+        ASTNode *destructor = buscar_metodo_tipo(object_type, "__destructor",
+                                                &destructor_owner, 0);
+        if (destructor && !miembro_accesible(destructor->acceso_miembro,
+                                             destructor_owner))
+            reportar_error_semantico(node->renglon, node->columna,
+                                     "El destructor no es accesible desde este contexto.");
+        if (destructor && destructor->parametros)
+            reportar_error_semantico(destructor->renglon, destructor->columna,
+                                     "Destructor no admite parametros.");
+        break;
+    }
     case AST_LLAMADA:
         if (node->tipo_nombre)
         {
@@ -1523,6 +1554,30 @@ void visit_ast_semantic(ASTNode *node)
         }
         else
         {
+            for (ASTNode *argument = node->parametros; argument;
+                 argument = argument->siguiente_hermano)
+                visit_ast_semantic(argument);
+            const char *constructor_owner = NULL;
+            ASTNode *constructor = buscar_metodo_tipo(type, "__constructor",
+                                                     &constructor_owner, 0);
+            ASTNode *formal = constructor ? constructor->parametros : NULL;
+            ASTNode *argument = node->parametros;
+            if (constructor && !miembro_accesible(constructor->acceso_miembro,
+                                                  constructor_owner))
+                reportar_error_semantico(node->renglon, node->columna,
+                                         "El constructor no es accesible desde este contexto.");
+            while (formal && argument)
+            {
+                verificar_asignacion(argument->renglon, argument->columna,
+                                     formal->declared_type_info,
+                                     argument->resolved_type);
+                formal = formal->siguiente_hermano;
+                argument = argument->siguiente_hermano;
+            }
+            if (formal || argument)
+                reportar_error_semantico(node->renglon, node->columna,
+                                         "Numero incorrecto de argumentos para el constructor de '%s'.",
+                                         node->tipo_nombre);
             node->resolved_type = OTRO;
         }
         break;
